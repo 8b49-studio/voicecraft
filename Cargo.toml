@@ -15,7 +15,7 @@ default-members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/mateuszruszkowski/voicecraft"
+repository = "https://github.com/8b49-studio/voicecraft"
 rust-version = "1.80"
 
 [workspace.dependencies]
