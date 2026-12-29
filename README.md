@@ -55,6 +55,11 @@ curl -s -H "Authorization: Bearer dev" \
   http://127.0.0.1:8893/v1/audio/transcriptions
 ```
 
+Successful transcription responses include a `Server-Timing` header in milliseconds.
+`receive` covers authorization and multipart parsing, `asr` includes the upstream
+request (simulated in dry-run), and `cleanup` covers local commands and dictionary
+replacement. These timings exclude client encoding and text insertion.
+
 ## Architecture
 
 ```

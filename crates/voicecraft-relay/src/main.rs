@@ -11,6 +11,7 @@ mod tailscale;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::extract::{ConnectInfo, Multipart, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -294,6 +295,7 @@ async fn transcribe(
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
+    let started = Instant::now();
     if let Err(code) = authorize(&state, &headers, peer.ip()).await {
         return code.into_response();
     }
@@ -319,6 +321,7 @@ async fn transcribe(
         }
     }
 
+    let received = Instant::now();
     if state.dry_run {
         let raw = raw_override.unwrap_or_else(|| {
             format!(
@@ -326,8 +329,7 @@ async fn transcribe(
                 audio.as_ref().map(|b| b.len()).unwrap_or(0)
             )
         });
-        let text = cleanup_text(&raw, &state);
-        return Json(json!({ "text": text, "dry_run": true })).into_response();
+        return transcript_response(&state, raw, started, received);
     }
 
     let Some(audio) = audio else {
@@ -355,12 +357,31 @@ async fn transcribe(
 
     let (mime, upload_name) = guess_mime(&filename, content_type.as_deref());
     match transcriber.transcribe(audio, &upload_name, &mime).await {
-        Ok(raw) => {
-            let text = cleanup_text(&raw, &state);
-            Json(json!({ "text": text, "raw": raw })).into_response()
-        }
+        Ok(raw) => transcript_response(&state, raw, started, received),
         Err(err) => map_transcribe_error(err).into_response(),
     }
+}
+
+fn transcript_response(
+    state: &AppState,
+    raw: String,
+    started: Instant,
+    received: Instant,
+) -> axum::response::Response {
+    let transcribed = Instant::now();
+    let text = cleanup_text(&raw, state);
+    let timing = format!(
+        "receive;dur={:.3}, asr;dur={:.3}, cleanup;dur={:.3}",
+        (received - started).as_secs_f64() * 1000.0,
+        (transcribed - received).as_secs_f64() * 1000.0,
+        transcribed.elapsed().as_secs_f64() * 1000.0,
+    );
+    let body = if state.dry_run {
+        json!({ "text": text, "dry_run": true })
+    } else {
+        json!({ "text": text, "raw": raw })
+    };
+    ([("server-timing", timing)], Json(body)).into_response()
 }
 
 fn cleanup_text(raw: &str, state: &AppState) -> String {
@@ -399,6 +420,25 @@ mod tests {
             dictionary: Dictionary::default(),
             dry_run,
             transcriber: None,
+        }
+    }
+
+    #[test]
+    fn timing_header_contains_only_stage_durations() {
+        for dry_run in [false, true] {
+            let state = test_state(None, None, dry_run);
+            let now = Instant::now();
+            let response = transcript_response(&state, "example".into(), now, now);
+            let mut timings = response.headers()["server-timing"]
+                .to_str()
+                .unwrap()
+                .split(", ");
+            for stage in ["receive", "asr", "cleanup"] {
+                let (name, value) = timings.next().unwrap().split_once(";dur=").unwrap();
+                assert_eq!(name, stage);
+                assert!(value.parse::<f64>().unwrap() >= 0.0);
+            }
+            assert!(timings.next().is_none());
         }
     }
 
